@@ -385,6 +385,20 @@ namespace HT.Framework
             }
         }
         /// <summary>
+        /// 制作一个TextArea（此控件最好占据一行）
+        /// </summary>
+        protected void TextArea(ref string value, params GUILayoutOption[] options)
+        {
+            EditorGUI.BeginChangeCheck();
+            string newValue = EditorGUILayout.TextArea(value, options);
+            if (EditorGUI.EndChangeCheck())
+            {
+                Undo.RecordObject(target, "Set string value");
+                value = newValue;
+                HasChanged();
+            }
+        }
+        /// <summary>
         /// 制作一个PasswordField
         /// </summary>
         protected void PasswordField(ref string value, string name, params GUILayoutOption[] options)
