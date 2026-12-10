@@ -415,6 +415,8 @@ namespace HT.Framework
             }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(5);
         }
         /// <summary>
         /// 贴图列表GUI
@@ -617,6 +619,8 @@ namespace HT.Framework
             }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(5);
         }
         /// <summary>
         /// 网格列表GUI
@@ -795,6 +799,8 @@ namespace HT.Framework
             }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(5);
         }
         /// <summary>
         /// 脚本列表GUI
@@ -934,6 +940,8 @@ namespace HT.Framework
             }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(5);
         }
         /// <summary>
         /// 丢失资产列表GUI
@@ -1060,6 +1068,8 @@ namespace HT.Framework
             }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(5);
         }
         #endregion
 
