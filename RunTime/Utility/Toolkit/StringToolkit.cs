@@ -50,7 +50,7 @@ namespace HT.Framework
         #endregion
 
         #region 字符串拼接
-        private static StringBuilder StringInstance = new StringBuilder();
+        private readonly static StringBuilder StringInstance = new StringBuilder();
 
         /// <summary>
         /// 开始字符串拼接
@@ -118,6 +118,13 @@ namespace HT.Framework
             string content = StringInstance.ToString();
             StringInstance.Clear();
             return content;
+        }
+        /// <summary>
+        /// 获取字符串拼接的实例
+        /// </summary>
+        public static StringBuilder GetConcatInstance()
+        {
+            return StringInstance;
         }
         #endregion
 

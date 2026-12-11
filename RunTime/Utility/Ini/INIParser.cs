@@ -1,9 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using UnityEngine;
 
 namespace HT.Framework
 {
@@ -12,6 +11,8 @@ namespace HT.Framework
     /// </summary>
     public sealed class INIParser
     {
+        private static readonly INIParser CommonINIParser = new INIParser();
+
         /// <summary>
         /// 写入配置数据
         /// </summary>
@@ -21,10 +22,16 @@ namespace HT.Framework
         /// <param name="path">配置文件路径</param>
         public static void WriteIniData(string section, string key, string value, string path)
         {
-            INIParser ini = new INIParser();
-            ini.Open(path);
-            ini.WriteValue(section, key, value);
-            ini.Close();
+            if (string.IsNullOrEmpty(path))
+                return;
+
+            if (CommonINIParser.FilePath != path)
+            {
+                CommonINIParser.Open(path);
+            }
+
+            CommonINIParser.WriteValue(section, key, value);
+            CommonINIParser.Save();
         }
         /// <summary>
         /// 读取配置数据
@@ -36,95 +43,93 @@ namespace HT.Framework
         /// <returns>读取到的值</returns>
         public static string ReadIniData(string section, string key, string defaultvalue, string path)
         {
-            INIParser ini = new INIParser();
-            ini.Open(path);
-            string value = ini.ReadValue(section, key, defaultvalue);
-            ini.Close();
-            return value;
+            if (string.IsNullOrEmpty(path))
+                return defaultvalue;
+
+            if (CommonINIParser.FilePath != path)
+            {
+                CommonINIParser.Open(path);
+            }
+
+            return CommonINIParser.ReadValue(section, key, defaultvalue);
         }
 
-        private object _lock = new object();
-        private bool _autoFlush = false;
-        private Dictionary<string, Dictionary<string, string>> _sections = new Dictionary<string, Dictionary<string, string>>();
-        private Dictionary<string, Dictionary<string, string>> _modified = new Dictionary<string, Dictionary<string, string>>();
-        private bool _cacheModified = false;
+        private readonly object _lock = new object();
+        private readonly Dictionary<string, Section> _sections = new Dictionary<string, Section>();
+        private readonly List<string> _sectionNames = new List<string>();
+        private bool _isDirty = false;
 
         /// <summary>
-        /// 配置文件完整路径
+        /// 文件路径（为 null 时仅内存操作）
         /// </summary>
-        public string FileName { get; private set; } = null;
+        public string FilePath { get; private set; } = null;
         /// <summary>
-        /// 配置文件内容
+        /// 最近一次加载、保存的原始文本（Save 后更新）
         /// </summary>
-        public string IniString { get; private set; } = null;
-        
+        public string RawText { get; private set; } = string.Empty;
+
         /// <summary>
-        /// 打开配置文件
+        /// 打开配置文件（文件不存在则创建空文件并视为空配置）
         /// </summary>
-        /// <param name="path">配置文件路径</param>
+        /// <param name="path">文件路径</param>
+        /// <exception cref="ArgumentException">文件路径为空</exception>
         public void Open(string path)
         {
-            FileName = path;
+            if (string.IsNullOrEmpty(path)) throw new ArgumentException("path is null or empty", nameof(path));
 
-            if (File.Exists(FileName))
+            lock (_lock)
             {
-                IniString = File.ReadAllText(FileName);
-            }
-            else
-            {
-                FileStream temp = File.Create(FileName);
-                temp.Close();
-                IniString = "";
-            }
-
-            Initialize(IniString, false);
-        }
-        /// <summary>
-        /// 打开配置文件
-        /// </summary>
-        /// <param name="file">配置文件</param>
-        public void Open(TextAsset file)
-        {
-            if (file == null)
-            {
-                IniString = "";
-                FileName = null;
-                Initialize(IniString, false);
-            }
-            else
-            {
-                FileName = $"{Application.persistentDataPath}/{file.name}";
-                if (File.Exists(FileName))
+                FilePath = path;
+                if (File.Exists(path))
                 {
-                    IniString = File.ReadAllText(FileName);
+                    RawText = File.ReadAllText(path);
                 }
                 else
                 {
-                    IniString = file.text;
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+
+                    File.WriteAllText(path, string.Empty);
+                    RawText = string.Empty;
                 }
-                Initialize(IniString, false);
+
+                ParseInto(RawText);
+                _isDirty = false;
             }
         }
         /// <summary>
-        /// 打开配置文件，通过配置数据
+        /// 打开配置文件（从字符串加载，不写入外部文件）
         /// </summary>
-        /// <param name="str">配置数据</param>
-        public void OpenFromString(string str)
-        {
-            FileName = null;
-            Initialize(str, false);
-        }
-        /// <summary>
-        /// 关闭配置文件
-        /// </summary>
-        public void Close()
+        /// <param name="text">字符串</param>
+        public void OpenFromString(string text)
         {
             lock (_lock)
             {
-                PerformFlush();
+                FilePath = null;
+                RawText = text ?? string.Empty;
 
-                FileName = null;
-                IniString = null;
+                ParseInto(RawText);
+                _isDirty = false;
+            }
+        }
+        /// <summary>
+        /// 保存配置文件（如果配置文件路径存在，则会写入文件）
+        /// </summary>
+        public void Save()
+        {
+            lock (_lock)
+            {
+                if (!_isDirty)
+                    return;
+
+                RawText = BuildText();
+
+                if (!string.IsNullOrEmpty(FilePath))
+                {
+                    File.WriteAllText(FilePath, RawText);
+                }
+                _isDirty = false;
             }
         }
 
@@ -139,13 +144,12 @@ namespace HT.Framework
         {
             lock (_lock)
             {
-                Dictionary<string, string> section;
-                if (!_sections.TryGetValue(sectionName, out section)) return defaultValue;
-
-                string value;
-                if (!section.TryGetValue(key, out value)) return defaultValue;
-
-                return value;
+                if (_sections.TryGetValue(sectionName, out Section section))
+                {
+                    section.GetValueByKey(key, out string value, defaultValue);
+                    return value;
+                }
+                return defaultValue;
             }
         }
         /// <summary>
@@ -157,9 +161,13 @@ namespace HT.Framework
         /// <returns>值</returns>
         public bool ReadValue(string sectionName, string key, bool defaultValue)
         {
-            string stringValue = ReadValue(sectionName, key, defaultValue.ToString(CultureInfo.InvariantCulture));
-            int value;
-            if (int.TryParse(stringValue, out value)) return (value != 0);
+            string stringValue = ReadValue(sectionName, key, null);
+            if (stringValue == null)
+                return defaultValue;
+
+            if (int.TryParse(stringValue, out int value))
+                return (value != 0);
+
             return defaultValue;
         }
         /// <summary>
@@ -171,9 +179,13 @@ namespace HT.Framework
         /// <returns>值</returns>
         public int ReadValue(string sectionName, string key, int defaultValue)
         {
-            string stringValue = ReadValue(sectionName, key, defaultValue.ToString(CultureInfo.InvariantCulture));
-            int value;
-            if (int.TryParse(stringValue, NumberStyles.Any, CultureInfo.InvariantCulture, out value)) return value;
+            string stringValue = ReadValue(sectionName, key, null);
+            if (stringValue == null)
+                return defaultValue;
+
+            if (int.TryParse(stringValue, out int value))
+                return value;
+
             return defaultValue;
         }
         /// <summary>
@@ -185,9 +197,31 @@ namespace HT.Framework
         /// <returns>值</returns>
         public long ReadValue(string sectionName, string key, long defaultValue)
         {
-            string stringValue = ReadValue(sectionName, key, defaultValue.ToString(CultureInfo.InvariantCulture));
-            long value;
-            if (long.TryParse(stringValue, NumberStyles.Any, CultureInfo.InvariantCulture, out value)) return value;
+            string stringValue = ReadValue(sectionName, key, null);
+            if (stringValue == null)
+                return defaultValue;
+
+            if (long.TryParse(stringValue, out long value))
+                return value;
+
+            return defaultValue;
+        }
+        /// <summary>
+        /// 读取配置
+        /// </summary>
+        /// <param name="sectionName">配置单元名称</param>
+        /// <param name="key">键</param>
+        /// <param name="defaultValue">缺省值</param>
+        /// <returns>值</returns>
+        public float ReadValue(string sectionName, string key, float defaultValue)
+        {
+            string stringValue = ReadValue(sectionName, key, null);
+            if (stringValue == null)
+                return defaultValue;
+
+            if (float.TryParse(stringValue, out float value))
+                return value;
+
             return defaultValue;
         }
         /// <summary>
@@ -199,42 +233,13 @@ namespace HT.Framework
         /// <returns>值</returns>
         public double ReadValue(string sectionName, string key, double defaultValue)
         {
-            string stringValue = ReadValue(sectionName, key, defaultValue.ToString(CultureInfo.InvariantCulture));
-            double value;
-            if (double.TryParse(stringValue, NumberStyles.Any, CultureInfo.InvariantCulture, out value)) return value;
-            return defaultValue;
-        }
-        /// <summary>
-        /// 读取配置
-        /// </summary>
-        /// <param name="sectionName">配置单元名称</param>
-        /// <param name="key">键</param>
-        /// <param name="defaultValue">缺省值</param>
-        /// <returns>值</returns>
-        public byte[] ReadValue(string sectionName, string key, byte[] defaultValue)
-        {
-            string stringValue = ReadValue(sectionName, key, EncodeByteArray(defaultValue));
-            try
-            {
-                return DecodeByteArray(stringValue);
-            }
-            catch (FormatException)
-            {
+            string stringValue = ReadValue(sectionName, key, null);
+            if (stringValue == null)
                 return defaultValue;
-            }
-        }
-        /// <summary>
-        /// 读取配置
-        /// </summary>
-        /// <param name="sectionName">配置单元名称</param>
-        /// <param name="key">键</param>
-        /// <param name="defaultValue">缺省值</param>
-        /// <returns>值</returns>
-        public DateTime ReadValue(string sectionName, string key, DateTime defaultValue)
-        {
-            string stringValue = ReadValue(sectionName, key, defaultValue.ToString(CultureInfo.InvariantCulture));
-            DateTime value;
-            if (DateTime.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.NoCurrentDateDefault | DateTimeStyles.AssumeLocal, out value)) return value;
+
+            if (double.TryParse(stringValue, out double value))
+                return value;
+
             return defaultValue;
         }
 
@@ -246,30 +251,20 @@ namespace HT.Framework
         /// <param name="value">值</param>
         public void WriteValue(string sectionName, string key, string value)
         {
+            if (sectionName == null) throw new ArgumentNullException(nameof(sectionName));
+            if (key == null) throw new ArgumentNullException(nameof(key));
+
             lock (_lock)
             {
-                _cacheModified = true;
-
-                Dictionary<string, string> section;
-                if (!_sections.TryGetValue(sectionName, out section))
+                if (!_sections.TryGetValue(sectionName, out Section section))
                 {
-                    section = new Dictionary<string, string>();
+                    section = new Section(sectionName);
                     _sections.Add(sectionName, section);
+                    _sectionNames.Add(sectionName);
                 }
 
-                if (section.ContainsKey(key)) section.Remove(key);
-                section.Add(key, value);
-
-                if (!_modified.TryGetValue(sectionName, out section))
-                {
-                    section = new Dictionary<string, string>();
-                    _modified.Add(sectionName, section);
-                }
-
-                if (section.ContainsKey(key)) section.Remove(key);
-                section.Add(key, value);
-
-                if (_autoFlush) PerformFlush();
+                section.SetValueByKey(key, value);
+                _isDirty = true;
             }
         }
         /// <summary>
@@ -280,7 +275,7 @@ namespace HT.Framework
         /// <param name="value">值</param>
         public void WriteValue(string sectionName, string key, bool value)
         {
-            WriteValue(sectionName, key, (value) ? ("1") : ("0"));
+            WriteValue(sectionName, key, value ? "1" : "0");
         }
         /// <summary>
         /// 写入配置
@@ -308,7 +303,7 @@ namespace HT.Framework
         /// <param name="sectionName">配置单元名称</param>
         /// <param name="key">键</param>
         /// <param name="value">值</param>
-        public void WriteValue(string sectionName, string key, double value)
+        public void WriteValue(string sectionName, string key, float value)
         {
             WriteValue(sectionName, key, value.ToString(CultureInfo.InvariantCulture));
         }
@@ -318,17 +313,7 @@ namespace HT.Framework
         /// <param name="sectionName">配置单元名称</param>
         /// <param name="key">键</param>
         /// <param name="value">值</param>
-        public void WriteValue(string sectionName, string key, byte[] value)
-        {
-            WriteValue(sectionName, key, EncodeByteArray(value));
-        }
-        /// <summary>
-        /// 写入配置
-        /// </summary>
-        /// <param name="sectionName">配置单元名称</param>
-        /// <param name="key">键</param>
-        /// <param name="value">值</param>
-        public void WriteValue(string sectionName, string key, DateTime value)
+        public void WriteValue(string sectionName, string key, double value)
         {
             WriteValue(sectionName, key, value.ToString(CultureInfo.InvariantCulture));
         }
@@ -340,7 +325,10 @@ namespace HT.Framework
         /// <returns>是否存在</returns>
         public bool IsSectionExists(string sectionName)
         {
-            return _sections.ContainsKey(sectionName);
+            lock (_lock)
+            {
+                return _sections.ContainsKey(sectionName);
+            }
         }
         /// <summary>
         /// 是否存在指定的键名称
@@ -350,15 +338,14 @@ namespace HT.Framework
         /// <returns>是否存在</returns>
         public bool IsKeyExists(string sectionName, string key)
         {
-            Dictionary<string, string> section;
-
-            if (_sections.ContainsKey(sectionName))
+            lock (_lock)
             {
-                _sections.TryGetValue(sectionName, out section);
-
-                return section.ContainsKey(key);
+                if (_sections.TryGetValue(sectionName, out Section section))
+                {
+                    return section.IsExistsKey(key);
+                }
+                return false;
             }
-            else return false;
         }
         /// <summary>
         /// 删除数据单元
@@ -366,14 +353,13 @@ namespace HT.Framework
         /// <param name="sectionName">数据单元名称</param>
         public void SectionDelete(string sectionName)
         {
-            if (IsSectionExists(sectionName))
+            lock (_lock)
             {
-                lock (_lock)
+                if (_sections.ContainsKey(sectionName))
                 {
-                    _cacheModified = true;
                     _sections.Remove(sectionName);
-                    _modified.Remove(sectionName);
-                    if (_autoFlush) PerformFlush();
+                    _sectionNames.Remove(sectionName);
+                    _isDirty = true;
                 }
             }
         }
@@ -384,360 +370,206 @@ namespace HT.Framework
         /// <param name="key">键名称</param>
         public void KeyDelete(string sectionName, string key)
         {
-            Dictionary<string, string> section;
-
-            if (IsKeyExists(sectionName, key))
-            {
-                lock (_lock)
-                {
-                    _cacheModified = true;
-                    _sections.TryGetValue(sectionName, out section);
-                    section.Remove(key);
-
-                    if (_modified.TryGetValue(sectionName, out section)) section.Remove(sectionName);
-
-                    if (_autoFlush) PerformFlush();
-                }
-            }
-        }
-
-        public override string ToString()
-        {
-            return IniString;
-        }
-
-        /// <summary>
-        /// 初始化
-        /// </summary>
-        /// <param name="iniString">配置数据</param>
-        /// <param name="autoFlush">是否自动覆盖旧的</param>
-        private void Initialize(string iniString, bool autoFlush)
-        {
-            IniString = iniString;
-            _autoFlush = autoFlush;
-            Refresh();
-        }
-        /// <summary>
-        /// 解析配置单元的名称
-        /// </summary>
-        /// <param name="line">数据行</param>
-        /// <returns>配置单元的名称</returns>
-        private string ParseSectionName(string line)
-        {
-            if (!line.StartsWith("[")) return null;
-            if (!line.EndsWith("]")) return null;
-            if (line.Length < 3) return null;
-            return line.Substring(1, line.Length - 2);
-        }
-        /// <summary>
-        /// 解析键值
-        /// </summary>
-        /// <param name="line">数据行</param>
-        /// <param name="key">输出键</param>
-        /// <param name="value">输出值</param>
-        /// <returns>是否解析成功</returns>
-        private bool ParseKeyValuePair(string line, ref string key, ref string value)
-        {
-            int i = line.IndexOf('=');
-            if (i <= 0) return false;
-
-            int j = line.Length - i - 1;
-            key = line.Substring(0, i).Trim();
-            if (key.Length <= 0) return false;
-
-            value = (j > 0) ? (line.Substring(i + 1, j).Trim()) : ("");
-            return true;
-        }
-        /// <summary>
-        /// 是否是注释
-        /// </summary>
-        /// <param name="line">数据行</param>
-        /// <returns>是否是注释</returns>
-        private bool IsComment(string line)
-        {
-            string tmpKey = null, tmpValue = null;
-            if (ParseSectionName(line) != null) return false;
-            if (ParseKeyValuePair(line, ref tmpKey, ref tmpValue)) return false;
-            return true;
-        }
-        /// <summary>
-        /// 刷新
-        /// </summary>
-        private void Refresh()
-        {
             lock (_lock)
             {
-                StringReader sr = null;
-                try
+                if (_sections.TryGetValue(sectionName, out Section section))
                 {
-                    _sections.Clear();
-                    _modified.Clear();
-
-                    sr = new StringReader(IniString);
-
-                    Dictionary<string, string> currentSection = null;
-                    string s;
-                    string sectionName;
-                    string key = null;
-                    string value = null;
-                    while ((s = sr.ReadLine()) != null)
-                    {
-                        s = s.Trim();
-
-                        sectionName = ParseSectionName(s);
-                        if (sectionName != null)
-                        {
-                            if (_sections.ContainsKey(sectionName))
-                            {
-                                currentSection = null;
-                            }
-                            else
-                            {
-                                currentSection = new Dictionary<string, string>();
-                                _sections.Add(sectionName, currentSection);
-                            }
-                        }
-                        else if (currentSection != null)
-                        {
-                            if (ParseKeyValuePair(s, ref key, ref value))
-                            {
-                                if (!currentSection.ContainsKey(key))
-                                {
-                                    currentSection.Add(key, value);
-                                }
-                            }
-                        }
-                    }
-                }
-                finally
-                {
-                    if (sr != null) sr.Close();
-                    sr = null;
+                    section.DeleteKey(key);
+                    _isDirty = true;
                 }
             }
         }
-        /// <summary>
-        /// 执行配置数据覆盖
-        /// </summary>
-        private void PerformFlush()
+
+        private void ParseInto(string text)
         {
-            if (!_cacheModified) return;
-            _cacheModified = false;
+            _sections.Clear();
+            _sectionNames.Clear();
 
-            StringWriter sw = new StringWriter();
+            if (string.IsNullOrEmpty(text)) 
+                return;
 
-            try
+            ReadOnlySpan<char> span = text.AsSpan();
+            Section currentSection = null;
+
+            int pos = 0;
+            while (pos < span.Length)
             {
-                Dictionary<string, string> currentSection = null;
-                Dictionary<string, string> currentSection2 = null;
-                StringReader sr = null;
-                try
+                int nl = span.Slice(pos).IndexOf('\n');
+                ReadOnlySpan<char> line;
+                int nextPos;
+                if (nl < 0)
                 {
-                    sr = new StringReader(IniString);
-
-                    string s;
-                    string sectionName;
-                    string key = null;
-                    string value = null;
-                    bool unmodified;
-                    bool reading = true;
-
-                    bool deleted = false;
-                    string key2 = null;
-                    string value2 = null;
-
-                    StringBuilder sb_temp;
-
-                    while (reading)
-                    {
-                        s = sr.ReadLine();
-                        reading = (s != null);
-
-                        if (reading)
-                        {
-                            unmodified = true;
-                            s = s.Trim();
-                            sectionName = ParseSectionName(s);
-                        }
-                        else
-                        {
-                            unmodified = false;
-                            sectionName = null;
-                        }
-
-                        if ((sectionName != null) || (!reading))
-                        {
-                            if (currentSection != null)
-                            {
-                                if (currentSection.Count > 0)
-                                {
-                                    sb_temp = sw.GetStringBuilder();
-                                    while ((sb_temp[sb_temp.Length - 1] == '\n') || (sb_temp[sb_temp.Length - 1] == '\r'))
-                                    {
-                                        sb_temp.Length = sb_temp.Length - 1;
-                                    }
-                                    sw.WriteLine();
-
-                                    foreach (string fkey in currentSection.Keys)
-                                    {
-                                        if (currentSection.TryGetValue(fkey, out value))
-                                        {
-                                            sw.Write(fkey);
-                                            sw.Write('=');
-                                            sw.WriteLine(value);
-                                        }
-                                    }
-                                    sw.WriteLine();
-                                    currentSection.Clear();
-                                }
-                            }
-
-                            if (reading)
-                            {
-                                if (!_modified.TryGetValue(sectionName, out currentSection))
-                                {
-                                    currentSection = null;
-                                }
-                            }
-                        }
-                        else if (currentSection != null)
-                        {
-                            if (ParseKeyValuePair(s, ref key, ref value))
-                            {
-                                if (currentSection.TryGetValue(key, out value))
-                                {
-                                    unmodified = false;
-                                    currentSection.Remove(key);
-
-                                    sw.Write(key);
-                                    sw.Write('=');
-                                    sw.WriteLine(value);
-                                }
-                            }
-                        }
-
-                        if (unmodified)
-                        {
-                            if (sectionName != null)
-                            {
-                                if (!_sections.ContainsKey(sectionName))
-                                {
-                                    deleted = true;
-                                    currentSection2 = null;
-                                }
-                                else
-                                {
-                                    deleted = false;
-                                    _sections.TryGetValue(sectionName, out currentSection2);
-                                }
-
-                            }
-                            else if (currentSection2 != null)
-                            {
-                                if (ParseKeyValuePair(s, ref key2, ref value2))
-                                {
-                                    if (!currentSection2.ContainsKey(key2)) deleted = true;
-                                    else deleted = false;
-                                }
-                            }
-                        }
-
-
-                        if (unmodified)
-                        {
-                            if (IsComment(s)) sw.WriteLine(s);
-                            else if (!deleted) sw.WriteLine(s);
-                        }
-                    }
-
-                    sr.Close();
-                    sr = null;
-                }
-                finally
-                {
-                    if (sr != null) sr.Close();
-                    sr = null;
-                }
-
-                foreach (KeyValuePair<string, Dictionary<string, string>> SectionPair in _modified)
-                {
-                    currentSection = SectionPair.Value;
-                    if (currentSection.Count > 0)
-                    {
-                        sw.WriteLine();
-
-                        sw.Write('[');
-                        sw.Write(SectionPair.Key);
-                        sw.WriteLine(']');
-
-                        foreach (KeyValuePair<string, string> ValuePair in currentSection)
-                        {
-                            sw.Write(ValuePair.Key);
-                            sw.Write('=');
-                            sw.WriteLine(ValuePair.Value);
-                        }
-                        currentSection.Clear();
-                    }
-                }
-                _modified.Clear();
-
-                IniString = sw.ToString();
-                sw.Close();
-                sw = null;
-
-                if (FileName != null)
-                {
-                    File.WriteAllText(FileName, IniString);
-                }
-            }
-            finally
-            {
-                if (sw != null) sw.Close();
-                sw = null;
-            }
-        }
-        /// <summary>
-        /// 编码字节数组
-        /// </summary>
-        /// <param name="value">字节数组</param>
-        /// <returns>值</returns>
-        private string EncodeByteArray(byte[] value)
-        {
-            if (value == null) return null;
-
-            StringBuilder sb = new StringBuilder();
-            foreach (byte b in value)
-            {
-                string hex = Convert.ToString(b, 16);
-                int l = hex.Length;
-                if (l > 2)
-                {
-                    sb.Append(hex.Substring(l - 2, 2));
+                    line = span.Slice(pos);
+                    nextPos = span.Length;
                 }
                 else
                 {
-                    if (l < 2) sb.Append("0");
-                    sb.Append(hex);
+                    line = span.Slice(pos, nl);
+                    nextPos = pos + nl + 1;
+                }
+                pos = nextPos;
+
+                line = Trim(line);
+
+                if (line.IsEmpty) 
+                    continue;
+
+                // 注释
+                if (line[0] == ';' || line[0] == '#')
+                    continue;
+
+                // [section]
+                if (line[0] == '[')
+                {
+                    int end = line.LastIndexOf(']');
+                    if (end > 0)
+                    {
+                        var nameSpan = Trim(line.Slice(1, end - 1));
+                        if (!nameSpan.IsEmpty)
+                        {
+                            string name = new string(nameSpan);
+                            if (_sections.ContainsKey(name))
+                            {
+                                currentSection = _sections[name];
+                            }
+                            else
+                            {
+                                currentSection = new Section(name);
+                                _sections.Add(name, currentSection);
+                                _sectionNames.Add(name);
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                // key=value
+                if (currentSection != null)
+                {
+                    int eq = line.IndexOf('=');
+                    // 无 '=' 或 '=' 在开头，视为注释、或无效
+                    if (eq <= 0) 
+                        continue;
+
+                    var keySpan = Trim(line.Slice(0, eq));
+                    if (keySpan.IsEmpty) 
+                        continue;
+
+                    var valSpan = Trim(line.Slice(eq + 1));
+
+                    string k = new string(keySpan);
+                    string v = new string(valSpan);
+
+                    currentSection.SetValueByKey(k, v);
                 }
             }
-            return sb.ToString();
         }
-        /// <summary>
-        /// 解码字节数组
-        /// </summary>
-        /// <param name="value">值</param>
-        /// <returns>字节数组</returns>
-        private byte[] DecodeByteArray(string value)
+        private string BuildText()
         {
-            if (value == null) return null;
+            StringToolkit.BeginConcat();
+            for (int i = 0; i < _sectionNames.Count; i++)
+            {
+                Section section = _sections[_sectionNames[i]];
+                StringToolkit.Concat('[');
+                StringToolkit.Concat(section.SectionName);
+                StringToolkit.Concat("]\r\n");
+                section.BuildText(StringToolkit.GetConcatInstance());
+                StringToolkit.Concat("\r\n");
+            }
+            return StringToolkit.EndConcat();
+        }
+        private static ReadOnlySpan<char> Trim(ReadOnlySpan<char> s)
+        {
+            int start = 0, end = s.Length - 1;
+            while (start <= end && char.IsWhiteSpace(s[start])) start++;
+            while (end >= start && char.IsWhiteSpace(s[end])) end--;
+            return start > end ? ReadOnlySpan<char>.Empty : s.Slice(start, end - start + 1);
+        }
 
-            int l = value.Length;
-            if (l < 2) return new byte[] { };
+        private class Section
+        {
+            public string SectionName;
 
-            l /= 2;
-            byte[] result = new byte[l];
-            for (int i = 0; i < l; i++) result[i] = Convert.ToByte(value.Substring(i * 2, 2), 16);
-            return result;
+            private readonly Dictionary<string, string> _keyValues = new Dictionary<string, string>();
+            private readonly List<string> _keys = new List<string>();
+
+            public Section(string sectionName)
+            {
+                SectionName = sectionName;
+            }
+
+            /// <summary>
+            /// 是否存在指定的 key
+            /// </summary>
+            /// <param name="key">key</param>
+            public bool IsExistsKey(string key)
+            {
+                return _keyValues.ContainsKey(key);
+            }
+            /// <summary>
+            /// 通过 key 获取 value
+            /// </summary>
+            /// <param name="key">key</param>
+            /// <param name="value">value</param>
+            /// <param name="defaultValue">缺省值</param>
+            /// <returns>是否存在key</returns>
+            public bool GetValueByKey(string key, out string value, string defaultValue)
+            {
+                if (_keyValues.ContainsKey(key))
+                {
+                    value = _keyValues[key];
+                    return true;
+                }
+                else
+                {
+                    value = defaultValue;
+                    return false;
+                }
+            }
+            /// <summary>
+            /// 通过 key 设置 value
+            /// </summary>
+            /// <param name="key">key</param>
+            /// <param name="value">value</param>
+            public void SetValueByKey(string key, string value)
+            {
+                if (_keyValues.ContainsKey(key))
+                {
+                    _keyValues[key] = value;
+                }
+                else
+                {
+                    _keyValues.Add(key, value);
+                    _keys.Add(key);
+                }
+            }
+            /// <summary>
+            /// 删除 key
+            /// </summary>
+            /// <param name="key">key</param>
+            public void DeleteKey(string key)
+            {
+                if (_keyValues.ContainsKey(key))
+                {
+                    _keyValues.Remove(key);
+                    _keys.Remove(key);
+                }
+            }
+            /// <summary>
+            /// 按顺序输出文本
+            /// </summary>
+            public void BuildText(StringBuilder stringBuilder)
+            {
+                for (int i = 0; i < _keys.Count; i++)
+                {
+                    string key = _keys[i];
+                    string value = _keyValues[key] ?? string.Empty;
+                    stringBuilder.Append(key);
+                    stringBuilder.Append("=");
+                    stringBuilder.Append(value);
+                    stringBuilder.Append("\r\n");
+                }
+            }
         }
     }
 }
