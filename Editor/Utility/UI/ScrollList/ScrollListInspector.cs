@@ -8,6 +8,7 @@ namespace HT.Framework
     {
         private static bool _isFoldoutElement = false;
 
+        private ScrollList _target;
         private SerializedProperty _elementTemplate;
         private SerializedProperty _scrollDirection;
         private SerializedProperty _stayPos;
@@ -21,6 +22,7 @@ namespace HT.Framework
         {
             base.OnEnable();
 
+            _target = target as ScrollList;
             _elementTemplate = serializedObject.FindProperty("ElementTemplate");
             _scrollDirection = serializedObject.FindProperty("ScrollDirection");
             _stayPos = serializedObject.FindProperty("StayPos");
@@ -37,31 +39,51 @@ namespace HT.Framework
             {
                 EditorGUI.indentLevel = 1;
 
-                GUILayout.BeginHorizontal();
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(_elementTemplate);
-                GUILayout.EndHorizontal();
+                EditorGUILayout.EndHorizontal();
 
-                GUILayout.BeginHorizontal();
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(_scrollDirection);
-                GUILayout.EndHorizontal();
+                EditorGUILayout.EndHorizontal();
 
-                GUILayout.BeginHorizontal();
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(_stayPos);
-                GUILayout.EndHorizontal();
+                EditorGUILayout.EndHorizontal();
 
-                GUILayout.BeginHorizontal();
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(_firstPosition);
-                GUILayout.EndHorizontal();
+                EditorGUILayout.EndHorizontal();
 
-                GUILayout.BeginHorizontal();
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(_rowNumber);
-                GUILayout.EndHorizontal();
+                EditorGUILayout.EndHorizontal();
 
-                GUILayout.BeginHorizontal();
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(_spacing);
-                GUILayout.EndHorizontal();
+                EditorGUILayout.EndHorizontal();
 
                 EditorGUI.indentLevel = 0;
+
+                GUI.enabled = EditorApplication.isPlaying;
+
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(16);
+                if (GUILayout.Button("Update All Data"))
+                {
+                    _target.UpdateAllData();
+                }
+                EditorGUILayout.EndHorizontal();
+
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(16);
+                if (GUILayout.Button("Update Layout"))
+                {
+                    _target.UpdateLayout();
+                }
+                EditorGUILayout.EndHorizontal();
+
+                GUI.enabled = true;
 
                 GUILayout.Space(5);
 
