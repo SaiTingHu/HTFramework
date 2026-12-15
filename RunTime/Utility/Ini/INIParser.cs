@@ -242,6 +242,25 @@ namespace HT.Framework
 
             return defaultValue;
         }
+        /// <summary>
+        /// 读取一个单元中的所有配置
+        /// </summary>
+        /// <param name="sectionName">配置单元名称</param>
+        /// <param name="outputKeys">输出到 key 列表</param>
+        /// <param name="outputValues">输出到 value 列表</param>
+        public void ReadAllValue(string sectionName, List<string> outputKeys, List<string> outputValues)
+        {
+            if (outputKeys == null) outputKeys = new List<string>();
+            if (outputValues == null) outputValues = new List<string>();
+
+            lock (_lock)
+            {
+                if (_sections.TryGetValue(sectionName, out Section section))
+                {
+                    section.GetAllValue(outputKeys, outputValues);
+                }
+            }
+        }
 
         /// <summary>
         /// 写入配置
@@ -524,6 +543,19 @@ namespace HT.Framework
                 {
                     value = defaultValue;
                     return false;
+                }
+            }
+            /// <summary>
+            /// 获取所有的 value
+            /// </summary>
+            /// <param name="outputKeys">输出到 key 列表</param>
+            /// <param name="outputValues">输出到 value 列表</param>
+            public void GetAllValue(List<string> outputKeys, List<string> outputValues)
+            {
+                foreach (var item in _keyValues)
+                {
+                    outputKeys.Add(item.Key);
+                    outputValues.Add(item.Value);
                 }
             }
             /// <summary>
